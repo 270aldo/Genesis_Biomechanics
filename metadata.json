@@ -1,0 +1,8 @@
+{
+  "name": "Genesis Biomechanics AI",
+  "description": "Next-gen fitness AI using Gemini 3.0 for spatial movement analysis and biomechanical feedback.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
