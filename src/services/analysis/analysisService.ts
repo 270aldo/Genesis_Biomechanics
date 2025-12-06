@@ -7,91 +7,60 @@ import type {
   AnalysisResult,
   AnalysisRequest,
   PoseSequence,
-  InputMode,
 } from '../../types';
 import { config } from '../../config';
 import { eventBus } from '../events';
-
-// Mock data for development (to be replaced with real analysis)
-const MOCK_VIDEO_RESULT: AnalysisResult = {
-  type: 'video',
-  exercise: 'Back Squat / High Bar',
-  score: 72,
-  physics: {
-    velocity: 0.45,
-    peakForce: 1250,
-    rom: 110,
-  },
-  signature: {
-    stability: 60,
-    power: 85,
-    symmetry: 70,
-    mobility: 90,
-  },
-  biomechanics: {
-    angles: { hip: 105, knee: 118, ankle: 22 },
-    grf: { left: 850, right: 620, balance: 58 },
-    muscles: [
-      { name: 'Quadriceps', value: 92, role: 'agonist' },
-      { name: 'Gluteus Max', value: 55, role: 'agonist' },
-      { name: 'Erector Spinae', value: 88, role: 'stabilizer' },
-      { name: 'Hamstrings', value: 40, role: 'antagonist' },
-    ],
-  },
-  issues: [
-    {
-      time: '0:02',
-      title: 'Knee Valgus',
-      severity: 'high',
-      desc: 'Medial collapse (12°) indicates glute medius inhibition.',
-      coordinates: { x: 58, y: 80 },
-    },
-    {
-      time: '0:04',
-      title: 'Bar Path Drift',
-      severity: 'medium',
-      desc: 'Anterior displacement detected.',
-      coordinates: { x: 50, y: 40 },
-    },
-  ],
-  createdAt: new Date(),
-};
-
-const MOCK_TEXT_RESULT: AnalysisResult = {
-  type: 'text',
-  exercise: 'Shoulder Pain Protocol',
-  score: 88,
-  summary:
-    'Analysis suggests Subacromial Impingement signs. NGX Protocol Alpha-2 recommended.',
-  steps: [
-    'De-load overhead movements (48h).',
-    'Scapular Wall Slides: 3x12.',
-    'Banded External Rotations.',
-  ],
-  createdAt: new Date(),
-};
+import { poseDetector } from './poseDetector';
+import { geminiAnalyzer } from './geminiAnalyzer';
 
 class AnalysisService {
   private isInitialized: boolean = false;
 
   /**
    * Initialize the analysis service
-   * (Load MediaPipe models, etc.)
+   * Loads MediaPipe models and Gemini client
    */
   async initialize(): Promise<void> {
     if (this.isInitialized) return;
 
-    // Future: Initialize MediaPipe PoseLandmarker
-    // await this.poseDetector.initialize();
+    console.log('[AnalysisService] Initializing...');
 
-    this.isInitialized = true;
-    console.log('[AnalysisService] Initialized');
+    try {
+      // Initialize MediaPipe if enabled
+      if (config.features.enableMediaPipe) {
+        await poseDetector.initialize();
+      }
+
+      // Initialize Gemini
+      if (config.features.enableGemini) {
+        geminiAnalyzer.initialize();
+      }
+
+      this.isInitialized = true;
+      console.log('[AnalysisService] Initialized successfully');
+    } catch (error) {
+      console.error('[AnalysisService] Initialization failed:', error);
+      // Continue anyway - will use mock mode
+      this.isInitialized = true;
+    }
+  }
+
+  /**
+   * Check if service is ready
+   */
+  isReady(): boolean {
+    return this.isInitialized;
   }
 
   /**
    * Perform biomechanics analysis
    */
   async analyze(request: AnalysisRequest): Promise<AnalysisResult> {
+    // Ensure initialized
+    if (!this.isInitialized) {
+      await this.initialize();
+    }
+
     // Emit start event
     await eventBus.emit('biomech.analysis.started', {
       inputMode: request.inputMode,
@@ -101,11 +70,23 @@ class AnalysisService {
     try {
       let result: AnalysisResult;
 
-      if (config.features.enableGemini) {
-        result = await this.analyzeWithGemini(request);
-      } else {
-        result = await this.analyzeMock(request);
+      switch (request.inputMode) {
+        case 'text':
+          result = await this.analyzeText(request);
+          break;
+
+        case 'photo':
+          result = await this.analyzeImage(request);
+          break;
+
+        case 'video':
+        default:
+          result = await this.analyzeVideo(request);
+          break;
       }
+
+      // Add unique ID
+      result.id = crypto.randomUUID();
 
       // Emit completion event
       await eventBus.emit('biomech.analysis.completed', result);
@@ -125,11 +106,94 @@ class AnalysisService {
   }
 
   /**
-   * Analyze with Gemini API (production)
+   * Analyze text input
    */
-  private async analyzeWithGemini(
-    request: AnalysisRequest
-  ): Promise<AnalysisResult> {
+  private async analyzeText(request: AnalysisRequest): Promise<AnalysisResult> {
+    if (!request.textInput) {
+      throw new Error('Text input is required');
+    }
+
+    // Add slight delay for UX
+    await this.simulateProcessing(1500);
+
+    return geminiAnalyzer.analyzeText(request.textInput);
+  }
+
+  /**
+   * Analyze image input
+   */
+  private async analyzeImage(request: AnalysisRequest): Promise<AnalysisResult> {
+    if (!request.imageData) {
+      throw new Error('Image data is required');
+    }
+
+    await this.simulateProcessing(2000);
+
+    return geminiAnalyzer.analyzeImage(
+      request.imageData,
+      request.exercise || 'Static Posture Assessment'
+    );
+  }
+
+  /**
+   * Analyze video input
+   */
+  private async analyzeVideo(request: AnalysisRequest): Promise<AnalysisResult> {
+    // If we have a pre-processed pose sequence, use it
+    if (request.poseSequence && request.poseSequence.frames.length > 0) {
+      return geminiAnalyzer.analyzePoseSequence(
+        request.poseSequence,
+        request.exercise || 'Movement Analysis'
+      );
+    }
+
+    // Otherwise, simulate processing with mock result
+    await this.simulateProcessing(config.ui.analysisDelayMs);
+
+    return geminiAnalyzer.analyzePoseSequence(
+      { frames: [], duration: 0, fps: 30 },
+      request.exercise || 'Back Squat / High Bar'
+    );
+  }
+
+  /**
+   * Process video element and extract pose sequence
+   */
+  async processVideoElement(
+    videoElement: HTMLVideoElement,
+    onProgress?: (progress: number) => void
+  ): Promise<PoseSequence> {
+    if (!poseDetector.isReady()) {
+      await poseDetector.initialize();
+    }
+
+    return poseDetector.processVideo(videoElement, onProgress);
+  }
+
+  /**
+   * Detect pose in real-time from video frame
+   */
+  detectPoseFromFrame(
+    videoElement: HTMLVideoElement,
+    timestamp: number
+  ): ReturnType<typeof poseDetector.detectForVideo> {
+    return poseDetector.detectForVideo(videoElement, timestamp);
+  }
+
+  /**
+   * Draw pose landmarks on canvas
+   */
+  drawPose(
+    canvasCtx: CanvasRenderingContext2D,
+    result: NonNullable<ReturnType<typeof poseDetector.detectForVideo>>
+  ): void {
+    poseDetector.drawLandmarks(canvasCtx, result);
+  }
+
+  /**
+   * Analyze with server-side proxy (for production security)
+   */
+  async analyzeWithProxy(request: AnalysisRequest): Promise<AnalysisResult> {
     const response = await fetch(config.api.geminiProxy, {
       method: 'POST',
       headers: {
@@ -140,11 +204,13 @@ class AnalysisService {
         exercise: request.exercise,
         poseSequence: request.poseSequence,
         textInput: request.textInput,
+        imageData: request.imageData,
       }),
     });
 
     if (!response.ok) {
-      throw new Error(`Analysis failed: ${response.statusText}`);
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.message || `Analysis failed: ${response.statusText}`);
     }
 
     const data = await response.json();
@@ -155,53 +221,18 @@ class AnalysisService {
   }
 
   /**
-   * Mock analysis for development
+   * Simulate processing delay for UX
    */
-  private async analyzeMock(request: AnalysisRequest): Promise<AnalysisResult> {
-    // Simulate processing delay
-    await new Promise((resolve) =>
-      setTimeout(resolve, config.ui.analysisDelayMs)
-    );
-
-    if (request.inputMode === 'text') {
-      return {
-        ...MOCK_TEXT_RESULT,
-        id: crypto.randomUUID(),
-        createdAt: new Date(),
-      };
-    }
-
-    return {
-      ...MOCK_VIDEO_RESULT,
-      id: crypto.randomUUID(),
-      exercise: request.exercise || MOCK_VIDEO_RESULT.exercise,
-      createdAt: new Date(),
-    };
+  private simulateProcessing(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**
-   * Extract pose keypoints from video frame
-   * (To be implemented with MediaPipe)
+   * Cleanup resources
    */
-  async detectPose(
-    videoElement: HTMLVideoElement,
-    timestamp: number
-  ): Promise<unknown> {
-    // Future: MediaPipe integration
-    // return this.poseDetector.detectForVideo(videoElement, timestamp);
-    return null;
-  }
-
-  /**
-   * Process video and extract pose sequence
-   */
-  async processVideo(videoElement: HTMLVideoElement): Promise<PoseSequence> {
-    // Future: Process video frames and extract poses
-    return {
-      frames: [],
-      duration: 0,
-      fps: 30,
-    };
+  destroy(): void {
+    poseDetector.destroy();
+    this.isInitialized = false;
   }
 }
 
