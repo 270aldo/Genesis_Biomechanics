@@ -2,7 +2,7 @@
 // GENESIS BIOMECHANICS - MAIN APP
 // ============================================
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BrainCircuit,
   UserCircle2,
@@ -13,13 +13,24 @@ import {
   RotateCcw,
   BarChart3,
   Settings2,
+  LogIn,
 } from 'lucide-react';
 
-import { BlazeCore, GhostPlayer, Dashboard, ChatInterface, AnalysisReport } from './components';
-import { useAppUIStore, useAnalysisStore, useQuotaStore } from './stores';
-import { analysisService } from './services';
+import {
+  BlazeCore,
+  GhostPlayer,
+  Dashboard,
+  ChatInterface,
+  AnalysisReport,
+  AuthModal,
+  UserMenu,
+  QuotaDisplay,
+  UpgradeModal,
+} from './components';
+import { useAppUIStore, useAnalysisStore, useQuotaStore, useAuthStore } from './stores';
+import { analysisService, authService, quotaService } from './services';
 import { USER_STATS } from './utils/constants';
-import type { InputMode } from './types';
+import type { InputMode, PlanTier } from './types';
 
 const App: React.FC = () => {
   // UI State from Zustand
@@ -44,15 +55,70 @@ const App: React.FC = () => {
   // Analysis State
   const { currentResult, setCurrentResult, addToHistory } = useAnalysisStore();
 
+  // Auth State
+  const { user, setUser, clearUser, isAuthenticated } = useAuthStore();
+
   // Quota State
-  const { canAnalyze, decrementAnalysis, analysesRemaining, analysesLimit } = useQuotaStore();
+  const {
+    plan,
+    canAnalyze,
+    decrementAnalysis,
+    analysesRemaining,
+    analysesLimit,
+    setQuota,
+  } = useQuotaStore();
+
+  // Modal States
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+
+  // Initialize auth listener
+  useEffect(() => {
+    const unsubscribe = authService.onAuthStateChange(async (authUser) => {
+      if (authUser) {
+        setUser({
+          id: authUser.id,
+          email: authUser.email || '',
+          name: authUser.user_metadata?.name,
+          avatar_url: authUser.user_metadata?.avatar_url,
+        });
+
+        // Sync quota from server
+        try {
+          const quota = await quotaService.getQuota(authUser.id);
+          setQuota(quota);
+        } catch (error) {
+          console.error('Failed to fetch quota:', error);
+        }
+      } else {
+        clearUser();
+      }
+    });
+
+    // Check current session on mount
+    authService.getCurrentUser().then(async (authUser) => {
+      if (authUser) {
+        setUser({
+          id: authUser.id,
+          email: authUser.email || '',
+          name: authUser.user_metadata?.name,
+          avatar_url: authUser.user_metadata?.avatar_url,
+        });
+
+        const quota = await quotaService.getQuota(authUser.id);
+        setQuota(quota);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [setUser, clearUser, setQuota]);
 
   // Start Analysis
   const startAnalysis = async () => {
     // Check quota
     if (!canAnalyze()) {
-      // TODO: Show upgrade modal
-      console.log('Quota exceeded');
+      setShowUpgradeModal(true);
       return;
     }
 
@@ -66,7 +132,13 @@ const App: React.FC = () => {
       });
 
       // Consume quota
-      decrementAnalysis();
+      if (user?.id) {
+        await quotaService.consumeAnalysis(user.id);
+        const newQuota = await quotaService.getQuota(user.id);
+        setQuota(newQuota);
+      } else {
+        decrementAnalysis();
+      }
 
       // Update state
       setCurrentResult(result);
@@ -76,6 +148,16 @@ const App: React.FC = () => {
 
       if (result.type === 'video') {
         setShowGhostMode(true);
+      }
+
+      // Save to history if authenticated
+      if (user?.id) {
+        quotaService.saveAnalysisHistory(user.id, {
+          inputMode,
+          exercise: result.exercise,
+          score: result.score || 0,
+          data: result,
+        });
       }
 
       setTimeout(() => setCoreState('idle'), 2000);
@@ -90,6 +172,35 @@ const App: React.FC = () => {
   const handleReset = () => {
     reset();
     setCurrentResult(null);
+  };
+
+  // Handle login click
+  const handleLoginClick = () => {
+    setAuthMode('login');
+    setShowAuthModal(true);
+  };
+
+  // Handle register click
+  const handleRegisterClick = () => {
+    setAuthMode('register');
+    setShowAuthModal(true);
+  };
+
+  // Handle upgrade plan
+  const handleUpgradePlan = async (newPlan: PlanTier) => {
+    if (!user?.id) {
+      setShowUpgradeModal(false);
+      setShowAuthModal(true);
+      return;
+    }
+
+    try {
+      const newQuota = await quotaService.upgradePlan(newPlan, user.id);
+      setQuota(newQuota);
+    } catch (error) {
+      console.error('Failed to upgrade plan:', error);
+      throw error;
+    }
   };
 
   // Input mode config
@@ -114,12 +225,27 @@ const App: React.FC = () => {
         </div>
         <div className="flex items-center gap-3">
           {/* Quota Indicator */}
-          <div className="text-[10px] text-neutral-500 font-mono">
-            {analysesRemaining}/{analysesLimit}
-          </div>
-          <button className="w-8 h-8 rounded-full bg-neutral-800 flex items-center justify-center border border-white/10 hover:border-ngx-500/50 transition-colors">
-            <UserCircle2 size={18} />
-          </button>
+          <QuotaDisplay
+            compact
+            onUpgradeClick={() => setShowUpgradeModal(true)}
+            onLoginClick={handleLoginClick}
+          />
+
+          {/* User Menu or Login Button */}
+          {isAuthenticated() ? (
+            <UserMenu
+              onOpenSettings={() => setActiveTab('settings')}
+              onOpenUpgrade={() => setShowUpgradeModal(true)}
+            />
+          ) : (
+            <button
+              onClick={handleLoginClick}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-ngx-500/20 border border-ngx-500/50 text-ngx-300 text-sm font-medium hover:bg-ngx-500/30 transition-colors"
+            >
+              <LogIn size={16} />
+              <span className="hidden sm:inline">Sign In</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -127,6 +253,68 @@ const App: React.FC = () => {
       <main className="w-full max-w-md flex-1 pt-24 px-4 pb-28 relative">
         {activeTab === 'dashboard' ? (
           <Dashboard stats={USER_STATS} />
+        ) : activeTab === 'settings' ? (
+          <div className="space-y-6">
+            <h2 className="text-xl font-bold">Settings</h2>
+
+            {/* Quota Display Full */}
+            <QuotaDisplay
+              onUpgradeClick={() => setShowUpgradeModal(true)}
+              onLoginClick={handleLoginClick}
+            />
+
+            {/* Account Section */}
+            <div className="glass-panel rounded-xl p-4">
+              <h3 className="text-sm font-medium text-white mb-4">Account</h3>
+              {isAuthenticated() ? (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-ngx-400 to-ngx-600 flex items-center justify-center">
+                      {user?.avatar_url ? (
+                        <img
+                          src={user.avatar_url}
+                          alt={user.name || 'User'}
+                          className="w-full h-full rounded-full object-cover"
+                        />
+                      ) : (
+                        <UserCircle2 className="w-6 h-6 text-white" />
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-medium text-white">{user?.name || 'User'}</p>
+                      <p className="text-sm text-gray-400">{user?.email}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => authService.signOut().then(clearUser)}
+                    className="w-full py-2 bg-red-500/10 border border-red-500/30 text-red-400 rounded-lg text-sm hover:bg-red-500/20 transition-colors"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-sm text-gray-400">
+                    Sign in to save your progress and sync across devices.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleLoginClick}
+                      className="flex-1 py-2 bg-ngx-500 text-white rounded-lg text-sm font-medium hover:bg-ngx-400 transition-colors"
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      onClick={handleRegisterClick}
+                      className="flex-1 py-2 bg-white/10 text-white rounded-lg text-sm font-medium hover:bg-white/20 transition-colors"
+                    >
+                      Create Account
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <>
             {/* Blaze Core - The AI Face */}
@@ -200,6 +388,17 @@ const App: React.FC = () => {
                     >
                       <Zap size={18} className="fill-black" /> INITIATE SCAN
                     </button>
+                    {!canAnalyze() && (
+                      <p className="text-center text-xs text-red-400 mt-2">
+                        No analyses remaining.{' '}
+                        <button
+                          onClick={() => setShowUpgradeModal(true)}
+                          className="text-ngx-400 hover:text-ngx-300 underline"
+                        >
+                          Upgrade your plan
+                        </button>
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -325,6 +524,22 @@ const App: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* AUTH MODAL */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onSuccess={() => setShowAuthModal(false)}
+        initialMode={authMode}
+      />
+
+      {/* UPGRADE MODAL */}
+      <UpgradeModal
+        isOpen={showUpgradeModal}
+        onClose={() => setShowUpgradeModal(false)}
+        currentPlan={plan}
+        onSelectPlan={handleUpgradePlan}
+      />
     </div>
   );
 };

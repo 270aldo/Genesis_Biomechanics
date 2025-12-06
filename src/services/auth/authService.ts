@@ -1,74 +1,116 @@
 // ============================================
 // GENESIS BIOMECHANICS - AUTH SERVICE
-// Authentication and user management
+// Authentication with Supabase
 // ============================================
 
+import type { User as SupabaseUser, Session } from '@supabase/supabase-js';
+import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import type { User } from '../../types';
-import { config } from '../../config';
 import { eventBus } from '../events';
 
-// Storage key
-const AUTH_STORAGE_KEY = 'ngx_biomech_auth';
-
-interface StoredAuth {
-  user: User;
-  token: string;
-  expiresAt: number;
-}
+// Storage keys for fallback mode
+const ANON_SESSION_KEY = 'ngx_biomech_session';
+const MOCK_USER_KEY = 'ngx_biomech_mock_user';
 
 class AuthService {
   private currentUser: User | null = null;
-  private token: string | null = null;
-
-  constructor() {
-    this.loadFromStorage();
-  }
+  private session: Session | null = null;
+  private initialized: boolean = false;
+  private listeners: Set<(user: User | null) => void> = new Set();
 
   /**
-   * Load auth state from storage
+   * Initialize auth service and restore session
    */
-  private loadFromStorage(): void {
-    try {
-      const stored = localStorage.getItem(AUTH_STORAGE_KEY);
-      if (stored) {
-        const auth: StoredAuth = JSON.parse(stored);
+  async initialize(): Promise<void> {
+    if (this.initialized) return;
 
-        // Check if token is expired
-        if (auth.expiresAt > Date.now()) {
-          this.currentUser = auth.user;
-          this.token = auth.token;
-        } else {
-          this.clearStorage();
-        }
+    console.log('[AuthService] Initializing...');
+
+    if (isSupabaseConfigured()) {
+      // Get existing session from Supabase
+      const { data: { session } } = await supabase.auth.getSession();
+
+      if (session) {
+        this.session = session;
+        this.currentUser = this.mapSupabaseUser(session.user);
       }
-    } catch (error) {
-      console.warn('[AuthService] Failed to load auth from storage');
-      this.clearStorage();
+
+      // Listen for auth changes
+      supabase.auth.onAuthStateChange((event, session) => {
+        console.log('[AuthService] Auth state changed:', event);
+
+        this.session = session;
+        this.currentUser = session ? this.mapSupabaseUser(session.user) : null;
+
+        // Notify listeners
+        this.notifyListeners();
+      });
+    } else {
+      // Fallback: Check for mock user in localStorage
+      this.loadMockUser();
     }
+
+    this.initialized = true;
+    console.log('[AuthService] Initialized', this.currentUser ? 'with user' : 'no user');
   }
 
   /**
-   * Save auth state to storage
+   * Map Supabase user to app User type
    */
-  private saveToStorage(user: User, token: string, expiresIn: number): void {
-    const auth: StoredAuth = {
-      user,
-      token,
-      expiresAt: Date.now() + expiresIn * 1000,
+  private mapSupabaseUser(supabaseUser: SupabaseUser): User {
+    return {
+      id: supabaseUser.id,
+      email: supabaseUser.email || '',
+      name: supabaseUser.user_metadata?.name || supabaseUser.email?.split('@')[0],
+      createdAt: new Date(supabaseUser.created_at),
+      genesisUserId: supabaseUser.user_metadata?.genesis_user_id,
     };
+  }
 
+  /**
+   * Load mock user from localStorage (fallback mode)
+   */
+  private loadMockUser(): void {
     try {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth));
-    } catch (error) {
-      console.error('[AuthService] Failed to save auth to storage');
+      const stored = localStorage.getItem(MOCK_USER_KEY);
+      if (stored) {
+        this.currentUser = JSON.parse(stored);
+      }
+    } catch {
+      // Ignore errors
     }
   }
 
   /**
-   * Clear auth storage
+   * Save mock user to localStorage (fallback mode)
    */
-  private clearStorage(): void {
-    localStorage.removeItem(AUTH_STORAGE_KEY);
+  private saveMockUser(user: User): void {
+    try {
+      localStorage.setItem(MOCK_USER_KEY, JSON.stringify(user));
+    } catch {
+      // Ignore errors
+    }
+  }
+
+  /**
+   * Subscribe to auth state changes
+   */
+  onAuthStateChange(callback: (user: User | null) => void): () => void {
+    this.listeners.add(callback);
+    return () => this.listeners.delete(callback);
+  }
+
+  /**
+   * Notify all listeners of auth state change
+   */
+  private notifyListeners(): void {
+    this.listeners.forEach((callback) => {
+      try {
+        callback(this.currentUser);
+      } catch (error) {
+        console.error('[AuthService] Listener error:', error);
+      }
+    });
   }
 
   /**
@@ -82,91 +124,115 @@ class AuthService {
    * Check if user is authenticated
    */
   isAuthenticated(): boolean {
-    return this.currentUser !== null && this.token !== null;
+    return this.currentUser !== null;
   }
 
   /**
-   * Get auth token
+   * Get session token
    */
   getToken(): string | null {
-    return this.token;
+    return this.session?.access_token || null;
   }
 
   /**
-   * Sign up with email
+   * Sign up with email and password
    */
-  async signUp(email: string, name?: string): Promise<User> {
-    try {
-      const response = await fetch(`${config.api.auth}/signup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, name }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Sign up failed');
-      }
-
-      const { user, token, expiresIn } = await response.json();
-
-      this.currentUser = user;
-      this.token = token;
-      this.saveToStorage(user, token, expiresIn);
-
-      return user;
-    } catch (error) {
-      console.error('[AuthService] Sign up failed:', error);
-      throw error;
+  async signUp(email: string, password: string, name?: string): Promise<User> {
+    if (!isSupabaseConfigured()) {
+      return this.mockSignUp(email, name);
     }
-  }
 
-  /**
-   * Sign in with email (magic link / OTP flow)
-   */
-  async signIn(email: string): Promise<void> {
-    try {
-      const response = await fetch(`${config.api.auth}/signin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
-      });
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { name: name || email.split('@')[0] },
+      },
+    });
 
-      if (!response.ok) {
-        throw new Error('Sign in failed');
-      }
-
-      // Magic link sent - user needs to check email
-    } catch (error) {
-      console.error('[AuthService] Sign in failed:', error);
-      throw error;
+    if (error) {
+      console.error('[AuthService] Sign up error:', error);
+      throw new Error(error.message);
     }
+
+    if (!data.user) {
+      throw new Error('Sign up failed - no user returned');
+    }
+
+    this.currentUser = this.mapSupabaseUser(data.user);
+    return this.currentUser;
   }
 
   /**
-   * Verify OTP / magic link token
+   * Sign in with email and password
    */
-  async verifyToken(verificationToken: string): Promise<User> {
-    try {
-      const response = await fetch(`${config.api.auth}/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: verificationToken }),
-      });
+  async signIn(email: string, password: string): Promise<User> {
+    if (!isSupabaseConfigured()) {
+      return this.mockSignIn(email);
+    }
 
-      if (!response.ok) {
-        throw new Error('Verification failed');
-      }
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
 
-      const { user, token, expiresIn } = await response.json();
+    if (error) {
+      console.error('[AuthService] Sign in error:', error);
+      throw new Error(error.message);
+    }
 
-      this.currentUser = user;
-      this.token = token;
-      this.saveToStorage(user, token, expiresIn);
+    if (!data.user) {
+      throw new Error('Sign in failed - no user returned');
+    }
 
-      return user;
-    } catch (error) {
-      console.error('[AuthService] Verification failed:', error);
-      throw error;
+    this.session = data.session;
+    this.currentUser = this.mapSupabaseUser(data.user);
+    return this.currentUser;
+  }
+
+  /**
+   * Sign in with magic link (passwordless)
+   */
+  async signInWithMagicLink(email: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      // For mock mode, just create a user directly
+      await this.mockSignIn(email);
+      return;
+    }
+
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback`,
+      },
+    });
+
+    if (error) {
+      console.error('[AuthService] Magic link error:', error);
+      throw new Error(error.message);
+    }
+
+    // Email sent - user needs to check their inbox
+  }
+
+  /**
+   * Sign in with OAuth provider
+   */
+  async signInWithProvider(provider: 'google' | 'github'): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      throw new Error('OAuth requires Supabase configuration');
+    }
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback`,
+      },
+    });
+
+    if (error) {
+      console.error('[AuthService] OAuth error:', error);
+      throw new Error(error.message);
     }
   }
 
@@ -174,48 +240,91 @@ class AuthService {
    * Sign out
    */
   async signOut(): Promise<void> {
+    if (isSupabaseConfigured()) {
+      await supabase.auth.signOut();
+    }
+
     this.currentUser = null;
-    this.token = null;
-    this.clearStorage();
+    this.session = null;
+    localStorage.removeItem(MOCK_USER_KEY);
+    localStorage.removeItem(ANON_SESSION_KEY);
+
+    this.notifyListeners();
   }
 
   /**
    * Update user profile
    */
   async updateProfile(updates: Partial<User>): Promise<User> {
-    if (!this.currentUser || !this.token) {
+    if (!this.currentUser) {
       throw new Error('Not authenticated');
     }
 
-    try {
-      const response = await fetch(`${config.api.auth}/profile`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.token}`,
+    if (isSupabaseConfigured()) {
+      // Update in Supabase
+      const { error } = await supabase.auth.updateUser({
+        data: {
+          name: updates.name,
+          genesis_user_id: updates.genesisUserId,
         },
-        body: JSON.stringify(updates),
       });
 
-      if (!response.ok) {
-        throw new Error('Profile update failed');
+      if (error) {
+        throw new Error(error.message);
       }
 
-      const user = await response.json();
-      this.currentUser = user;
+      // Also update the users table
+      await supabase
+        .from('users')
+        .update({
+          name: updates.name,
+          genesis_user_id: updates.genesisUserId,
+        })
+        .eq('id', this.currentUser.id);
+    }
 
-      // Update storage
-      const stored = localStorage.getItem(AUTH_STORAGE_KEY);
-      if (stored) {
-        const auth: StoredAuth = JSON.parse(stored);
-        auth.user = user;
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth));
-      }
+    // Update local state
+    this.currentUser = { ...this.currentUser, ...updates };
 
-      return user;
-    } catch (error) {
-      console.error('[AuthService] Profile update failed:', error);
-      throw error;
+    if (!isSupabaseConfigured()) {
+      this.saveMockUser(this.currentUser);
+    }
+
+    return this.currentUser;
+  }
+
+  /**
+   * Reset password
+   */
+  async resetPassword(email: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      console.log('[AuthService] Password reset requested for:', email);
+      return;
+    }
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/auth/reset-password`,
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  /**
+   * Update password
+   */
+  async updatePassword(newPassword: string): Promise<void> {
+    if (!isSupabaseConfigured()) {
+      return;
+    }
+
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (error) {
+      throw new Error(error.message);
     }
   }
 
@@ -247,8 +356,13 @@ class AuthService {
    * Create anonymous session for guest users
    */
   createAnonymousSession(): string {
-    const sessionId = crypto.randomUUID();
-    localStorage.setItem('ngx_biomech_session', sessionId);
+    let sessionId = localStorage.getItem(ANON_SESSION_KEY);
+
+    if (!sessionId) {
+      sessionId = crypto.randomUUID();
+      localStorage.setItem(ANON_SESSION_KEY, sessionId);
+    }
+
     return sessionId;
   }
 
@@ -256,7 +370,42 @@ class AuthService {
    * Get anonymous session ID
    */
   getSessionId(): string | null {
-    return localStorage.getItem('ngx_biomech_session');
+    return localStorage.getItem(ANON_SESSION_KEY);
+  }
+
+  // ============================================
+  // MOCK METHODS (for development without Supabase)
+  // ============================================
+
+  private async mockSignUp(email: string, name?: string): Promise<User> {
+    const user: User = {
+      id: crypto.randomUUID(),
+      email,
+      name: name || email.split('@')[0],
+      createdAt: new Date(),
+    };
+
+    this.currentUser = user;
+    this.saveMockUser(user);
+    this.notifyListeners();
+
+    return user;
+  }
+
+  private async mockSignIn(email: string): Promise<User> {
+    // Check if we have an existing mock user with this email
+    const stored = localStorage.getItem(MOCK_USER_KEY);
+    if (stored) {
+      const existingUser = JSON.parse(stored) as User;
+      if (existingUser.email === email) {
+        this.currentUser = existingUser;
+        this.notifyListeners();
+        return existingUser;
+      }
+    }
+
+    // Create new mock user
+    return this.mockSignUp(email);
   }
 }
 

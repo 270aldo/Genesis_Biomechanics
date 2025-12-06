@@ -109,35 +109,45 @@ export const useAnalysisStore = create<AnalysisState & AnalysisActions>()(
 // --- Auth State ---
 interface AuthState {
   user: User | null;
-  isAuthenticated: boolean;
   isLoading: boolean;
 }
 
 interface AuthActions {
   setUser: (user: User | null) => void;
+  clearUser: () => void;
   setIsLoading: (loading: boolean) => void;
+  isAuthenticated: () => boolean;
   logout: () => void;
 }
 
 export const useAuthStore = create<AuthState & AuthActions>()(
   devtools(
     persist(
-      (set) => ({
+      (set, get) => ({
         user: null,
-        isAuthenticated: false,
         isLoading: true,
 
         setUser: (user) =>
           set({
             user,
-            isAuthenticated: !!user,
             isLoading: false,
           }),
+
+        clearUser: () =>
+          set({
+            user: null,
+            isLoading: false,
+          }),
+
         setIsLoading: (loading) => set({ isLoading: loading }),
+
+        isAuthenticated: () => {
+          return get().user !== null;
+        },
+
         logout: () =>
           set({
             user: null,
-            isAuthenticated: false,
             isLoading: false,
           }),
       }),
