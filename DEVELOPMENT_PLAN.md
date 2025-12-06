@@ -87,11 +87,13 @@ Genesis_Biomechanics/
 ```
 
 ### 1.3 Entregables Fase 1
-- [ ] Estructura de carpetas reorganizada
-- [ ] Zustand store para estado global
-- [ ] Event bus básico para comunicación
-- [ ] Configuración de variables de entorno segura
-- [ ] Tipos actualizados para nuevas features
+- [x] Estructura de carpetas reorganizada
+- [x] Zustand store para estado global
+- [x] Event bus básico para comunicación
+- [x] Configuración de variables de entorno segura
+- [x] Tipos actualizados para nuevas features
+
+**Estado: COMPLETADA** (Commit: 3516135)
 
 ---
 
@@ -224,12 +226,14 @@ export default async function handler(req: Request) {
 ```
 
 ### 2.5 Entregables Fase 2
-- [ ] PoseDetector service con MediaPipe
-- [ ] GeminiAnalyzer service
-- [ ] API proxy segura
-- [ ] Integración con UI existente
-- [ ] Manejo de errores y fallbacks
-- [ ] Tests de integración
+- [x] PoseDetector service con MediaPipe
+- [x] GeminiAnalyzer service
+- [x] API proxy segura (api/analyze.ts)
+- [x] Integración con UI existente
+- [x] Manejo de errores y fallbacks (mock mode)
+- [ ] Tests de integración (pendiente)
+
+**Estado: COMPLETADA** (Commit: 5dbaba2)
 
 ---
 
@@ -351,13 +355,15 @@ export const QuotaIndicator: React.FC<{ quota: QuotaState }> = ({ quota }) => {
 ```
 
 ### 3.5 Entregables Fase 3
-- [ ] Autenticación con Supabase Auth
-- [ ] Modelo de datos de cuotas
-- [ ] QuotaService completo
-- [ ] UI de indicador de límites
-- [ ] Lógica de bloqueo cuando se agota cuota
-- [ ] Paywall/Upsell a GENESIS
-- [ ] Edge function de verificación
+- [x] Autenticación con Supabase Auth (src/services/auth/)
+- [x] Modelo de datos de cuotas (supabase/schema.sql)
+- [x] QuotaService completo (src/services/quota/)
+- [x] UI de indicador de límites (QuotaDisplay, UpgradeModal)
+- [x] Lógica de bloqueo cuando se agota cuota
+- [x] Paywall/Upsell a GENESIS (UpgradeModal)
+- [x] Edge function de verificación (api/quota.ts)
+
+**Estado: COMPLETADA** (Commit: 5763ee9)
 
 ---
 
@@ -508,12 +514,14 @@ export const GenesisTeaser: React.FC = () => {
 ```
 
 ### 4.6 Entregables Fase 4
-- [ ] GenesisEventBus service
-- [ ] Tipos de eventos definidos
+- [x] GenesisEventBus service (estructura básica en src/services/events/)
+- [x] Tipos de eventos definidos (src/types/)
 - [ ] Integración post-análisis con eventos
 - [ ] UI teaser de GENESIS
 - [ ] Webhook receiver para recomendaciones
 - [ ] Deep linking a GENESIS platform
+
+**Estado: PENDIENTE** - Event bus base creado, falta integración con plataforma GENESIS
 
 ---
 
@@ -558,12 +566,31 @@ Semana 10:   Testing, QA, Deploy
 
 ## Siguientes Pasos Inmediatos
 
-1. **Aprobar este plan** - Revisar y ajustar según prioridades
-2. **Setup inicial** - Crear estructura de carpetas y dependencias
-3. **Spike técnico** - Probar MediaPipe + Gemini en aislamiento
-4. **Definir MVP** - ¿Qué features son esenciales para lanzar?
+### Completados:
+- [x] **Aprobar plan** - Plan aprobado e implementación iniciada
+- [x] **Setup inicial** - Estructura de carpetas, dependencias, Zustand
+- [x] **Spike técnico** - MediaPipe + Gemini integrados con mock fallback
+- [x] **Auth + Quotas** - Sistema completo con Supabase
+
+### Pendientes:
+1. **Configurar Supabase en producción** - Crear proyecto, ejecutar schema.sql
+2. **Configurar variables de entorno** - GEMINI_API_KEY, SUPABASE_URL, SUPABASE_ANON_KEY
+3. **Deploy a Vercel/Netlify** - Edge functions para API proxy
+4. **Completar Fase 4** - Integración real con GENESIS platform
+5. **Tests e2e** - Playwright o Cypress para flujos críticos
+
+---
+
+## Progreso General
+
+| Fase | Estado | Commit |
+|------|--------|--------|
+| Fase 1: Arquitectura | ✅ Completada | 3516135 |
+| Fase 2: Gemini + MediaPipe | ✅ Completada | 5dbaba2 |
+| Fase 3: Auth + Quotas | ✅ Completada | 5763ee9 |
+| Fase 4: GENESIS Connect | ⏳ Pendiente | - |
 
 ---
 
 *Documento generado para NGX Genesis Biomechanics*
-*Última actualización: 2024*
+*Última actualización: 2024-12-06*
